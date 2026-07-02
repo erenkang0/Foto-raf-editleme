@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KreatifStudio" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#7C6CFF</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="android:statusBarColor">#101014</item>
+        <item name="android:navigationBarColor">#101014</item>
+        <item name="android:windowBackground">#101014</item>
+    </style>
+</resources>

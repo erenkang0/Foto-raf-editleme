@@ -1,0 +1,75 @@
+name: Android CI & Release
+
+on:
+  push:
+    branches:
+      - "claude/photo-video-editor-app-5v9v4g"
+      - "main"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk KreatifStudio-v1.0.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KreatifStudio-APK
+          path: KreatifStudio-v1.0.0.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: "Kreatif Studio v1.0.0"
+          body: |
+            # 🎨 Kreatif Studio v1.0.0
+
+            Grafik tasarımcılar ve kreatif foto/video içerik üreticileri için
+            **161 hazır filtre** (hem fotoğraf hem video) ve 25+ profesyonel araç içeren
+            fotoğraf + video düzenleme uygulaması.
+
+            ## 📷 Fotoğraf Editörü
+            - 161 hazır filtre (Canlı, Sinema, Vintage, Neon, Mono, Sepya… 40 seri × 4 yoğunluk)
+            - Filtre yoğunluğu ayarı
+            - 13 renk ayarı: parlaklık, pozlama, kontrast, doygunluk, sıcaklık, ton, renk tonu, sepya, negatif, soluklaştırma, RGB kanalları
+            - Efektler: vinyet, film greni, bulanıklaştırma, netleştirme
+            - Kırpma (1:1, 4:5, 3:4, 16:9, 9:16), 90° döndürme, yatay/dikey çevirme, hassas açı
+            - Metin ekleme (renk + boyut), serbest çizim (fırça), 48 emoji çıkartma
+            - Sınırsız geri al / yinele, tam çözünürlükte galeriye kaydetme
+
+            ## 🎬 Video Editörü
+            - Aynı 161 filtre videoda gerçek zamanlı önizleme ile
+            - Renk ayarları (parlaklık, kontrast, doygunluk, renk tonu, sıcaklık…)
+            - Video kesme (başlangıç/bitiş), hız (0.25x – 4x)
+            - Döndürme, çevirme, en-boy oranı (1:1, 4:5, 16:9, 9:16)
+            - Ses kapatma; MP4 olarak galeriye dışa aktarma
+
+            ## Kurulum
+            APK'yı indirin ve Android cihazınıza kurun (Android 7.0+).
+            Bilinmeyen kaynaklardan kuruluma izin vermeniz gerekebilir.
+          files: KreatifStudio-v1.0.0.apk

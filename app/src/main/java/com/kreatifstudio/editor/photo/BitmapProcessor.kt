@@ -379,17 +379,15 @@ object Renderer {
         return intArrayOf(max(1f, cw).toInt(), max(1f, ch).toInt())
     }
 
-    fun render(
+    /** Geometri (döndürme/çevirme/kırpma kapsaması) uygulanmış taban çizimi. */
+    private fun drawBase(
         canvas: Canvas,
         bitmap: Bitmap,
         state: EditState,
         outW: Int,
         outH: Int,
-        noise: Bitmap?
+        paint: Paint
     ) {
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        paint.colorFilter = ColorMatrixColorFilter(state.combinedMatrix())
-
         canvas.save()
         canvas.translate(outW / 2f, outH / 2f)
         canvas.rotate(state.rotation + state.fineRotation)
@@ -407,6 +405,136 @@ object Renderer {
         canvas.scale(scale, scale)
         canvas.drawBitmap(bitmap, -bitmap.width / 2f, -bitmap.height / 2f, paint)
         canvas.restore()
+    }
+
+    /** Fırça maskesini (yumuşak beyaz vuruşlar) bitmap olarak üretir. */
+    fun buildBrushMask(mask: MaskState, outW: Int, outH: Int): Bitmap {
+        val maxSide = 640
+        val scale = if (max(outW, outH) > maxSide) maxSide.toFloat() / max(outW, outH) else 1f
+        val w = max(1, (outW * scale).toInt())
+        val h = max(1, (outH * scale).toInt())
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = Color.WHITE
+        for (stroke in mask.strokes) {
+            if (stroke.points.size < 2) continue
+            paint.strokeWidth = stroke.widthFrac * min(w, h)
+            paint.maskFilter = android.graphics.BlurMaskFilter(
+                (paint.strokeWidth * 0.4f).coerceAtLeast(1f),
+                android.graphics.BlurMaskFilter.Blur.NORMAL
+            )
+            if (stroke.points.size < 4) {
+                canvas.drawPoint(stroke.points[0] * w, stroke.points[1] * h, paint)
+                continue
+            }
+            val path = Path()
+            var px = stroke.points[0] * w
+            var py = stroke.points[1] * h
+            path.moveTo(px, py)
+            var i = 2
+            while (i + 1 < stroke.points.size) {
+                val nx = stroke.points[i] * w
+                val ny = stroke.points[i + 1] * h
+                path.quadTo(px, py, (px + nx) / 2f, (py + ny) / 2f)
+                px = nx
+                py = ny
+                i += 2
+            }
+            path.lineTo(px, py)
+            canvas.drawPath(path, paint)
+        }
+        return bmp
+    }
+
+    /** Maske alfasını DST_IN/DST_OUT ile katmana uygular. */
+    private fun drawMaskAlpha(canvas: Canvas, mask: MaskState, outW: Int, outH: Int, brushMask: Bitmap?) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        paint.xfermode = android.graphics.PorterDuffXfermode(
+            if (mask.invert) android.graphics.PorterDuff.Mode.DST_OUT
+            else android.graphics.PorterDuff.Mode.DST_IN
+        )
+        when (mask.type) {
+            MaskState.TYPE_BRUSH -> {
+                if (brushMask != null) {
+                    canvas.drawBitmap(
+                        brushMask, null,
+                        android.graphics.RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
+                        paint
+                    )
+                } else {
+                    canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), paint)
+                }
+            }
+            MaskState.TYPE_LINEAR -> {
+                val a = Math.toRadians(mask.angle.toDouble())
+                val dx = cos(a).toFloat()
+                val dy = sin(a).toFloat()
+                var minP = Float.MAX_VALUE
+                var maxP = -Float.MAX_VALUE
+                val xs = floatArrayOf(0f, outW.toFloat(), 0f, outW.toFloat())
+                val ys = floatArrayOf(0f, 0f, outH.toFloat(), outH.toFloat())
+                for (i in 0 until 4) {
+                    val p = xs[i] * dx + ys[i] * dy
+                    if (p < minP) minP = p
+                    if (p > maxP) maxP = p
+                }
+                val span = (maxP - minP).coerceAtLeast(1f)
+                val center = minP + mask.position * span
+                val half = (mask.feather.coerceIn(0.02f, 1f) * span) / 2f
+                val g = android.graphics.LinearGradient(
+                    (center - half) * dx, (center - half) * dy,
+                    (center + half) * dx, (center + half) * dy,
+                    Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP
+                )
+                paint.shader = g
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), paint)
+            }
+            MaskState.TYPE_RADIAL -> {
+                val r = (mask.radius.coerceIn(0.05f, 2f)) * max(outW, outH)
+                val feather = mask.feather.coerceIn(0.02f, 0.98f)
+                val g = RadialGradient(
+                    mask.cx * outW, mask.cy * outH, r,
+                    intArrayOf(Color.WHITE, Color.WHITE, Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f - feather, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                paint.shader = g
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), paint)
+            }
+        }
+    }
+
+    fun render(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        state: EditState,
+        outW: Int,
+        outH: Int,
+        noise: Bitmap?,
+        layerBitmaps: Map<String, Bitmap> = emptyMap(),
+        brushMask: Bitmap? = null
+    ) {
+        if (state.mask.isActive()) {
+            // Maske dışı: yalnızca genel ayarlar; maske içi: filtre + ayarlar
+            val basePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            basePaint.colorFilter = ColorMatrixColorFilter(state.adjustOnlyMatrix())
+            drawBase(canvas, bitmap, state, outW, outH, basePaint)
+
+            val sc = canvas.saveLayer(0f, 0f, outW.toFloat(), outH.toFloat(), null)
+            val filteredPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            filteredPaint.colorFilter = ColorMatrixColorFilter(state.combinedMatrix())
+            drawBase(canvas, bitmap, state, outW, outH, filteredPaint)
+            drawMaskAlpha(canvas, state.mask, outW, outH, brushMask)
+            canvas.restoreToCount(sc)
+        } else {
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            paint.colorFilter = ColorMatrixColorFilter(state.combinedMatrix())
+            drawBase(canvas, bitmap, state, outW, outH, paint)
+        }
 
         if (state.vignette > 0.01f) {
             val vp = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -430,12 +558,40 @@ object Renderer {
             canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), gp)
         }
 
-        for (stroke in state.strokes) {
-            drawStroke(canvas, stroke, outW, outH)
+        for (layer in state.layers) {
+            if (!layer.visible) continue
+            val bmp = layerBitmaps[layer.uri] ?: continue
+            drawLayer(canvas, layer, bmp, outW, outH)
+        }
+
+        if (state.drawingsVisible) {
+            for (stroke in state.strokes) {
+                drawStroke(canvas, stroke, outW, outH)
+            }
         }
         for (sticker in state.stickers) {
-            drawSticker(canvas, sticker, outW, outH)
+            if (sticker.visible) drawSticker(canvas, sticker, outW, outH)
         }
+    }
+
+    fun drawLayer(canvas: Canvas, layer: LayerImage, bmp: Bitmap, outW: Int, outH: Int) {
+        val w = layer.widthFrac * outW
+        val h = w * bmp.height / bmp.width.coerceAtLeast(1)
+        val cx = layer.xFrac * outW
+        val cy = layer.yFrac * outH
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        paint.alpha = (layer.opacity * 255f).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(
+            bmp, null,
+            android.graphics.RectF(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f),
+            paint
+        )
+    }
+
+    fun layerHalfSize(layer: LayerImage, bmp: Bitmap?, outW: Int, outH: Int): FloatArray {
+        val w = layer.widthFrac * outW
+        val h = if (bmp != null && bmp.width > 0) w * bmp.height / bmp.width else w
+        return floatArrayOf(w / 2f + 8f, h / 2f + 8f)
     }
 
     fun drawStroke(canvas: Canvas, stroke: Stroke, outW: Int, outH: Int) {

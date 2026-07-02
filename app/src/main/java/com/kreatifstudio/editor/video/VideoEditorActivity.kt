@@ -94,8 +94,10 @@ class VideoEditorActivity : AppCompatActivity() {
     private var thumb: Bitmap? = null
 
     // Düzenleme durumu
+    private var presetListId = 0
     private var presetIndex = 0
-    private var presetParams = FilterParams()
+    private var presetMatrix: FloatArray = ColorMatrixBuilder.IDENTITY.copyOf()
+    private var presetIntensity = 1f
     private var adjust = FilterParams()
     private var rotation = 0
     private var flipH = false
@@ -111,10 +113,11 @@ class VideoEditorActivity : AppCompatActivity() {
     private var sliderOnChange: ((Float) -> Unit)? = null
     private var sliderOnCommit: (() -> Unit)? = null
 
-    private val categories = listOf("Filtreler", "Ayarla", "Dönüştür", "Hız", "Kes", "Ses")
-    private var panels: Array<View?> = arrayOfNulls(6)
+    private val categories = listOf("Filtreler", "Artistik", "Ayarla", "Dönüştür", "Hız", "Kes", "Ses")
+    private var panels: Array<View?> = arrayOfNulls(7)
     private var currentCategory = -1
     private lateinit var filterAdapter: FilterAdapter
+    private lateinit var artisticAdapter: FilterAdapter
 
     private var transformer: Transformer? = null
     private val progressHandler = Handler(Looper.getMainLooper())
@@ -353,7 +356,8 @@ class VideoEditorActivity : AppCompatActivity() {
 
     private fun buildVideoEffects(forExport: Boolean): List<Effect> {
         val effects = ArrayList<Effect>()
-        val cm = ColorMatrixBuilder.combine(presetParams, adjust)
+        val cm = ColorMatrixBuilder.lerp(presetMatrix, presetIntensity)
+        cm.postConcat(ColorMatrixBuilder.single(adjust))
         effects.add(StaticRgbMatrix(ColorMatrixBuilder.toGlMatrix(cm)))
         if (rotation != 0 || flipH || flipV) {
             effects.add(
@@ -411,14 +415,16 @@ class VideoEditorActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        if (index == 0 || index == 1) showIntensitySliderIfNeeded()
     }
 
     private fun buildPanel(index: Int): View = when (index) {
         0 -> buildFiltersPanel()
-        1 -> buildAdjustPanel()
-        2 -> buildTransformPanel()
-        3 -> buildSpeedPanel()
-        4 -> buildTrimPanel()
+        1 -> buildArtisticPanel()
+        2 -> buildAdjustPanel()
+        3 -> buildTransformPanel()
+        4 -> buildSpeedPanel()
+        5 -> buildTrimPanel()
         else -> buildAudioPanel()
     }
 
@@ -430,16 +436,56 @@ class VideoEditorActivity : AppCompatActivity() {
         return rv
     }
 
+    private fun applyPreset(listId: Int, index: Int) {
+        presetListId = listId
+        presetIndex = index
+        val preset = if (listId == 0) FilterPack.presets[index] else FilterPack.artistic[index]
+        presetMatrix = preset.matrixArray()
+        presetIntensity = 1f
+        syncFilterAdapters()
+        showIntensitySliderIfNeeded()
+        applyPreview()
+    }
+
+    private fun syncFilterAdapters() {
+        if (this::filterAdapter.isInitialized) {
+            filterAdapter.selected = if (presetListId == 0) presetIndex else -1
+            filterAdapter.notifyDataSetChanged()
+        }
+        if (this::artisticAdapter.isInitialized) {
+            artisticAdapter.selected = if (presetListId == 1) presetIndex else -1
+            artisticAdapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun showIntensitySliderIfNeeded() {
+        if (currentCategory != 0 && currentCategory != 1) return
+        if (presetListId == 0 && presetIndex == 0) {
+            hideSlider()
+            return
+        }
+        showSlider(
+            "Yoğunluk", 0f, 1.5f, presetIntensity,
+            onChange = { v -> presetIntensity = v },
+            onCommit = { applyPreview() }
+        )
+    }
+
     private fun buildFiltersPanel(): View {
         val rv = horizontalRecycler()
-        filterAdapter = FilterAdapter(FilterPack.presets) { pos ->
-            presetIndex = pos
-            presetParams = FilterPack.presets[pos].params.deepCopy()
-            applyPreview()
-        }
+        filterAdapter = FilterAdapter(FilterPack.presets) { pos -> applyPreset(0, pos) }
         filterAdapter.thumb = thumb
-        filterAdapter.selected = presetIndex
+        filterAdapter.selected = if (presetListId == 0) presetIndex else -1
         rv.adapter = filterAdapter
+        return rv
+    }
+
+    private fun buildArtisticPanel(): View {
+        val rv = horizontalRecycler()
+        artisticAdapter = FilterAdapter(FilterPack.artistic) { pos -> applyPreset(1, pos) }
+        artisticAdapter.thumb = thumb
+        artisticAdapter.selected = if (presetListId == 1) presetIndex else -1
+        rv.adapter = artisticAdapter
         return rv
     }
 

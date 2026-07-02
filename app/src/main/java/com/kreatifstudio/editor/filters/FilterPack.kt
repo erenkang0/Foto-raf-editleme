@@ -45,6 +45,22 @@ data class FilterParams(
 
 object ColorMatrixBuilder {
 
+    val IDENTITY = floatArrayOf(
+        1f, 0f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f, 0f,
+        0f, 0f, 1f, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    )
+
+    /** Kimlik matrisinden hedef matrise doğru t oranında ilerler (yoğunluk). */
+    fun lerp(target: FloatArray, t: Float): ColorMatrix {
+        val out = FloatArray(20)
+        for (i in 0 until 20) {
+            out[i] = IDENTITY[i] + (target[i] - IDENTITY[i]) * t
+        }
+        return ColorMatrix(out)
+    }
+
     fun single(p: FilterParams): ColorMatrix {
         val cm = ColorMatrix()
         val sat = (1f + p.saturation).coerceIn(0f, 4f)
@@ -151,7 +167,17 @@ object ColorMatrixBuilder {
     }
 }
 
-class FilterPreset(val name: String, val params: FilterParams)
+class FilterPreset(
+    val name: String,
+    val params: FilterParams? = null,
+    val raw: FloatArray? = null
+) {
+    /** Bu filtrenin 4x5 renk matrisi (20 eleman). */
+    fun matrixArray(): FloatArray =
+        raw?.copyOf()
+            ?: params?.let { ColorMatrixBuilder.single(it).array.copyOf() }
+            ?: ColorMatrixBuilder.IDENTITY.copyOf()
+}
 
 /**
  * 40 temel reçete x 4 yoğunluk + Orijinal = 161 hazır filtre.
@@ -216,5 +242,310 @@ object FilterPack {
         return list
     }
 
-    fun totalEffectCount(): Int = presets.size
+    fun totalEffectCount(): Int = presets.size + artistic.size
+
+    // ------------------------------------------------------------------ Artistik
+
+    /**
+     * 100 artistik efekt: ikili ton (duotone), ters ikili ton, renkli monokrom,
+     * kanal karıştırma, eşik, özel görünümler ve pop-art aileleri.
+     * Ham 4x5 matrislerle tanımlanır; hem fotoğrafta (ColorMatrix) hem videoda
+     * (Media3 RgbMatrix) çalışır ve yoğunluk kaydırıcısıyla tam kontrol sağlar.
+     */
+    val artistic: List<FilterPreset> by lazy { buildArtistic() }
+
+    private const val LR = 0.213f
+    private const val LG = 0.715f
+    private const val LB = 0.072f
+
+    private fun duotoneMatrix(dark: Long, light: Long): FloatArray {
+        val dr = ((dark shr 16) and 0xFF).toFloat()
+        val dg = ((dark shr 8) and 0xFF).toFloat()
+        val db = (dark and 0xFF).toFloat()
+        val lr = ((light shr 16) and 0xFF).toFloat()
+        val lg = ((light shr 8) and 0xFF).toFloat()
+        val lb = (light and 0xFF).toFloat()
+        val kr = (lr - dr) / 255f
+        val kg = (lg - dg) / 255f
+        val kb = (lb - db) / 255f
+        return floatArrayOf(
+            kr * LR, kr * LG, kr * LB, 0f, dr,
+            kg * LR, kg * LG, kg * LB, 0f, dg,
+            kb * LR, kb * LG, kb * LB, 0f, db,
+            0f, 0f, 0f, 1f, 0f
+        )
+    }
+
+    private fun thresholdMatrix(k: Float): FloatArray {
+        val off = 128f - k * 128f
+        return floatArrayOf(
+            k * LR, k * LG, k * LB, 0f, off,
+            k * LR, k * LG, k * LB, 0f, off,
+            k * LR, k * LG, k * LB, 0f, off,
+            0f, 0f, 0f, 1f, 0f
+        )
+    }
+
+    private fun rowsMatrix(
+        r: FloatArray, g: FloatArray, b: FloatArray
+    ): FloatArray = floatArrayOf(
+        r[0], r[1], r[2], 0f, r[3],
+        g[0], g[1], g[2], 0f, g[3],
+        b[0], b[1], b[2], 0f, b[3],
+        0f, 0f, 0f, 1f, 0f
+    )
+
+    private fun buildArtistic(): List<FilterPreset> {
+        val list = ArrayList<FilterPreset>(100)
+
+        // 30 ikili ton (duotone)
+        val duos = listOf(
+            Triple("Mürekkep & Buz", 0xFF0B1B33L, 0xFFDCEBFFL),
+            Triple("Bordo & Krem", 0xFF3A0A18L, 0xFFFFE8C8L),
+            Triple("Mor Sis", 0xFF1E0B38L, 0xFFE6D5FFL),
+            Triple("Zümrüt Gece", 0xFF04261CL, 0xFFC8FFE0L),
+            Triple("Kahve & Süt", 0xFF2B1608L, 0xFFF5E3C8L),
+            Triple("Gül & Kül", 0xFF33101EL, 0xFFFFD9E0L),
+            Triple("Petrol & Kum", 0xFF06333AL, 0xFFFFE9B8L),
+            Triple("Lacivert & Turuncu", 0xFF0A1A4AL, 0xFFFFB35CL),
+            Triple("Şarap & Şampanya", 0xFF40001FL, 0xFFFFEFD0L),
+            Triple("Orman & Limon", 0xFF0E3311L, 0xFFF4FFB0L),
+            Triple("Gece & Neon Pembe", 0xFF14001FL, 0xFFFF7AC8L),
+            Triple("Çelik & Beyaz", 0xFF1F2933L, 0xFFF2F7FFL),
+            Triple("Toprak & Şeftali", 0xFF33200AL, 0xFFFFD2A8L),
+            Triple("Deniz & Nane", 0xFF002B36L, 0xFFB9FFE3L),
+            Triple("Patlıcan & Lila", 0xFF26082EL, 0xFFE3B8FFL),
+            Triple("Kömür & Altın", 0xFF111111L, 0xFFFFD700L),
+            Triple("Gece & Turkuaz", 0xFF001426L, 0xFF7FF6E8L),
+            Triple("Kestane & Pembe", 0xFF2E0F0FL, 0xFFFFC4B8L),
+            Triple("İndigo & Sarı", 0xFF1A1A66L, 0xFFFFF07AL),
+            Triple("Zeytin & Fildişi", 0xFF26330AL, 0xFFFFFBE0L),
+            Triple("Bakır & Buz", 0xFF4A1F0AL, 0xFFD8F4FFL),
+            Triple("Mor & Amber", 0xFF200A3DL, 0xFFFFC864L),
+            Triple("Çam & Gül", 0xFF0A3325L, 0xFFFFB8D9L),
+            Triple("Füme & Şeker", 0xFF262229L, 0xFFFFD1F0L),
+            Triple("Marin & Mercan", 0xFF04264AL, 0xFFFF9E80L),
+            Triple("Kakao & Nane", 0xFF26140AL, 0xFFC4FFD9L),
+            Triple("Koyu Yeşil & Sarı", 0xFF002B14L, 0xFFEEFF7AL),
+            Triple("Vişne & Buz Mavisi", 0xFF38000FL, 0xFFC8ECFFL),
+            Triple("Antrasit & Turuncu", 0xFF1C1C1CL, 0xFFFF8A3CL),
+            Triple("Safir & Pudra", 0xFF001A4DL, 0xFFFFE3E3L)
+        )
+        for ((name, dark, light) in duos) {
+            list.add(FilterPreset("Duo $name", raw = duotoneMatrix(dark, light)))
+        }
+
+        // 20 ters ikili ton
+        for (i in 0 until 20) {
+            val (name, dark, light) = duos[i]
+            list.add(FilterPreset("Duo Ters $name", raw = duotoneMatrix(light, dark)))
+        }
+
+        // 10 renkli monokrom (siyah -> renk)
+        val monos = listOf(
+            "Mono Kırmızı" to 0xFFFF4040L,
+            "Mono Turuncu" to 0xFFFF9040L,
+            "Mono Amber" to 0xFFFFC040L,
+            "Mono Sarı" to 0xFFFFE860L,
+            "Mono Yeşil" to 0xFF50E080L,
+            "Mono Turkuaz" to 0xFF40E0D0L,
+            "Mono Mavi" to 0xFF5090FFL,
+            "Mono Mor" to 0xFFA060FFL,
+            "Mono Pembe" to 0xFFFF70C0L,
+            "Mono Buz" to 0xFFDFF6FFL
+        )
+        for ((name, color) in monos) {
+            list.add(FilterPreset(name, raw = duotoneMatrix(0xFF000000L, color)))
+        }
+
+        // 12 kanal karıştırma
+        list.add(
+            FilterPreset(
+                "Kanal GBR",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 1f, 0f, 0f),
+                    floatArrayOf(0f, 0f, 1f, 0f),
+                    floatArrayOf(1f, 0f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Kanal BRG",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 0f, 1f, 0f),
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, 1f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Kanal RB Takas",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 0f, 1f, 0f),
+                    floatArrayOf(0f, 1f, 0f, 0f),
+                    floatArrayOf(1f, 0f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Kanal RG Takas",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 1f, 0f, 0f),
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, 0f, 1f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Kanal GB Takas",
+                raw = rowsMatrix(
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, 0f, 1f, 0f),
+                    floatArrayOf(0f, 1f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Kızıl Kanal",
+                raw = rowsMatrix(
+                    floatArrayOf(1.1f, 0f, 0f, 0f),
+                    floatArrayOf(0.15f, 0f, 0f, 0f),
+                    floatArrayOf(0.15f, 0f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Yeşil Kanal",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 0.15f, 0f, 0f),
+                    floatArrayOf(0f, 1.1f, 0f, 0f),
+                    floatArrayOf(0f, 0.15f, 0f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Mavi Kanal",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 0f, 0.15f, 0f),
+                    floatArrayOf(0f, 0f, 0.15f, 0f),
+                    floatArrayOf(0f, 0f, 1.1f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Negatif Kırmızı",
+                raw = rowsMatrix(
+                    floatArrayOf(-1f, 0f, 0f, 255f),
+                    floatArrayOf(0f, 1f, 0f, 0f),
+                    floatArrayOf(0f, 0f, 1f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Negatif Yeşil",
+                raw = rowsMatrix(
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, -1f, 0f, 255f),
+                    floatArrayOf(0f, 0f, 1f, 0f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Negatif Mavi",
+                raw = rowsMatrix(
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, 1f, 0f, 0f),
+                    floatArrayOf(0f, 0f, -1f, 255f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Sahte Kızılötesi",
+                raw = rowsMatrix(
+                    floatArrayOf(0f, 1.3f, 0f, 0f),
+                    floatArrayOf(1f, 0f, 0f, 0f),
+                    floatArrayOf(0f, 0f, 0.5f, 20f)
+                )
+            )
+        )
+
+        // 4 eşik
+        list.add(FilterPreset("Eşik 1", raw = thresholdMatrix(6f)))
+        list.add(FilterPreset("Eşik 2", raw = thresholdMatrix(10f)))
+        list.add(FilterPreset("Eşik 3", raw = thresholdMatrix(16f)))
+        list.add(FilterPreset("Eşik 4", raw = thresholdMatrix(26f)))
+
+        // 8 özel görünüm
+        list.add(
+            FilterPreset(
+                "X-Ray",
+                raw = rowsMatrix(
+                    floatArrayOf(-LR, -LG, -LB, 255f),
+                    floatArrayOf(-LR, -LG, -LB, 255f),
+                    floatArrayOf(-LR, -LG, -LB, 255f)
+                )
+            )
+        )
+        list.add(
+            FilterPreset(
+                "Gece Görüşü",
+                raw = rowsMatrix(
+                    floatArrayOf(0.1f * LR, 0.1f * LG, 0.1f * LB, 6f),
+                    floatArrayOf(1.6f * LR, 1.6f * LG, 1.6f * LB, 20f),
+                    floatArrayOf(0.1f * LR, 0.1f * LG, 0.1f * LB, 6f)
+                )
+            )
+        )
+        list.add(FilterPreset("Termal", raw = duotoneMatrix(0xFF3300AAL, 0xFFFFC800L)))
+        list.add(FilterPreset("Sahte HDR", FilterParams(contrast = 0.5f, saturation = 0.4f, brightness = 0.05f)))
+        list.add(FilterPreset("Gazete", FilterParams(saturation = -1f, contrast = 0.6f)))
+        list.add(FilterPreset("Solar", FilterParams(invert = 0.5f, contrast = 0.3f)))
+        list.add(FilterPreset("Retro TV", FilterParams(gainG = 1.1f, gainB = 0.8f, contrast = 0.2f)))
+        list.add(FilterPreset("Toz Pembe", FilterParams(tint = 0.5f, saturation = -0.3f, brightness = 0.15f)))
+
+        // 16 pop-art
+        val popHues = floatArrayOf(45f, 135f, -45f, -135f)
+        for (i in popHues.indices) {
+            list.add(
+                FilterPreset(
+                    "Pop Sanat ${i + 1}",
+                    FilterParams(hue = popHues[i], saturation = 0.8f, contrast = 0.3f)
+                )
+            )
+        }
+        val acidHues = floatArrayOf(20f, 160f, -20f, -160f)
+        for (i in acidHues.indices) {
+            list.add(
+                FilterPreset(
+                    "Asit ${i + 1}",
+                    FilterParams(hue = acidHues[i], saturation = 1.2f, contrast = 0.4f)
+                )
+            )
+        }
+        list.add(FilterPreset("Grafiti 1", FilterParams(gainR = 1.3f, gainB = 0.7f, saturation = 0.7f, contrast = 0.25f)))
+        list.add(FilterPreset("Grafiti 2", FilterParams(gainG = 1.3f, gainR = 0.7f, saturation = 0.7f, contrast = 0.25f)))
+        list.add(FilterPreset("Grafiti 3", FilterParams(gainB = 1.3f, gainG = 0.7f, saturation = 0.7f, contrast = 0.25f)))
+        list.add(FilterPreset("Grafiti 4", FilterParams(gainR = 1.25f, gainG = 1.25f, gainB = 0.6f, saturation = 0.6f, contrast = 0.3f)))
+        val pastelHues = floatArrayOf(0f, 60f, -60f, 120f)
+        for (i in pastelHues.indices) {
+            list.add(
+                FilterPreset(
+                    "Pastel Pop ${i + 1}",
+                    FilterParams(hue = pastelHues[i], saturation = 0.5f, brightness = 0.2f, contrast = -0.2f)
+                )
+            )
+        }
+        return list
+    }
 }

@@ -14,7 +14,7 @@ import kotlin.math.min
 
 class EditorView(context: Context) : View(context) {
 
-    enum class Mode { NONE, DRAW, STICKER }
+    enum class Mode { NONE, DRAW, STICKER, MASK, LAYER }
 
     interface Listener {
         /** Kalıcı bir değişiklik başlamadan hemen önce (geri al yığını için). */
@@ -35,9 +35,12 @@ class EditorView(context: Context) : View(context) {
         set(value) {
             field = value
             if (selectedSticker >= value.stickers.size) selectedSticker = -1
+            if (selectedLayer >= value.layers.size) selectedLayer = -1
+            invalidateMaskCache()
             invalidate()
         }
     var noise: Bitmap? = null
+    val layerBitmaps: MutableMap<String, Bitmap> = HashMap()
     var mode: Mode = Mode.NONE
         set(value) {
             field = value
@@ -45,12 +48,16 @@ class EditorView(context: Context) : View(context) {
                 selectedSticker = -1
                 listener?.onStickerSelectionChanged(-1)
             }
+            if (value != Mode.LAYER) selectedLayer = -1
             invalidate()
         }
     var listener: Listener? = null
     var drawColor: Int = Color.WHITE
     var drawWidthFrac: Float = 0.02f
+    var maskBrushWidthFrac: Float = 0.08f
     var selectedSticker: Int = -1
+        private set
+    var selectedLayer: Int = -1
         private set
 
     // onDraw'da hesaplanan yerleşim
@@ -61,16 +68,33 @@ class EditorView(context: Context) : View(context) {
     private var outH = 1
 
     private var activeStroke: Stroke? = null
-    private var dragSticker = false
+    private var dragging = false
     private var pinchStartDist = 0f
     private var pinchStartSize = 0f
     private var mutating = false
+
+    private var brushMaskCache: Bitmap? = null
+    private var brushMaskDirty = true
 
     private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.WHITE
         strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
+    }
+
+    fun invalidateMaskCache() {
+        brushMaskDirty = true
+        invalidate()
+    }
+
+    private fun currentBrushMask(): Bitmap? {
+        if (state.mask.type != MaskState.TYPE_BRUSH) return null
+        if (brushMaskDirty || brushMaskCache == null) {
+            brushMaskCache = Renderer.buildBrushMask(state.mask, outW, outH)
+            brushMaskDirty = false
+        }
+        return brushMaskCache
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -90,14 +114,21 @@ class EditorView(context: Context) : View(context) {
         canvas.translate(offX, offY)
         canvas.scale(fitScale, fitScale)
         canvas.clipRect(0, 0, outW, outH)
-        Renderer.render(canvas, bmp, state, outW, outH, noise)
+        Renderer.render(canvas, bmp, state, outW, outH, noise, layerBitmaps, currentBrushMask())
 
+        selPaint.strokeWidth = 3f / fitScale
         if (mode == Mode.STICKER && selectedSticker in state.stickers.indices) {
             val st = state.stickers[selectedSticker]
             val half = Renderer.stickerHalfSize(st, outW, outH)
             val cx = st.xFrac * outW
             val cy = st.yFrac * outH
-            selPaint.strokeWidth = 3f / fitScale
+            canvas.drawRect(cx - half[0], cy - half[1], cx + half[0], cy + half[1], selPaint)
+        }
+        if (mode == Mode.LAYER && selectedLayer in state.layers.indices) {
+            val layer = state.layers[selectedLayer]
+            val half = Renderer.layerHalfSize(layer, layerBitmaps[layer.uri], outW, outH)
+            val cx = layer.xFrac * outW
+            val cy = layer.yFrac * outH
             canvas.drawRect(cx - half[0], cy - half[1], cx + half[0], cy + half[1], selPaint)
         }
         canvas.restore()
@@ -111,7 +142,9 @@ class EditorView(context: Context) : View(context) {
         if (bitmap == null) return false
         return when (mode) {
             Mode.DRAW -> handleDraw(event)
+            Mode.MASK -> handleMaskBrush(event)
             Mode.STICKER -> handleSticker(event)
+            Mode.LAYER -> handleLayer(event)
             Mode.NONE -> false
         }
     }
@@ -146,6 +179,46 @@ class EditorView(context: Context) : View(context) {
         return true
     }
 
+    private fun handleMaskBrush(event: MotionEvent): Boolean {
+        if (state.mask.type != MaskState.TYPE_BRUSH) return false
+        val fx = (toOutX(event.x) / outW).coerceIn(0f, 1f)
+        val fy = (toOutY(event.y) / outH).coerceIn(0f, 1f)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                listener?.onMutateStart()
+                mutating = true
+                val stroke = Stroke(mutableListOf(fx, fy), Color.WHITE, maskBrushWidthFrac)
+                activeStroke = stroke
+                state.mask.strokes.add(stroke)
+                brushMaskDirty = true
+                invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                activeStroke?.points?.apply {
+                    add(fx)
+                    add(fy)
+                }
+                brushMaskDirty = true
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                activeStroke = null
+                brushMaskDirty = true
+                if (mutating) {
+                    mutating = false
+                    listener?.onMutateEnd()
+                }
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private fun pinchDist(event: MotionEvent): Float = hypot(
+        (event.getX(0) - event.getX(1)).toDouble(),
+        (event.getY(0) - event.getY(1)).toDouble()
+    ).toFloat()
+
     private fun handleSticker(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -166,8 +239,8 @@ class EditorView(context: Context) : View(context) {
                 }
                 selectedSticker = hit
                 listener?.onStickerSelectionChanged(hit)
-                dragSticker = hit >= 0
-                if (dragSticker) {
+                dragging = hit >= 0
+                if (dragging) {
                     listener?.onMutateStart()
                     mutating = true
                 }
@@ -175,24 +248,17 @@ class EditorView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.pointerCount >= 2 && selectedSticker in state.stickers.indices) {
-                    pinchStartDist = hypot(
-                        (event.getX(0) - event.getX(1)).toDouble(),
-                        (event.getY(0) - event.getY(1)).toDouble()
-                    ).toFloat()
+                    pinchStartDist = pinchDist(event)
                     pinchStartSize = state.stickers[selectedSticker].sizeFrac
-                    dragSticker = false
+                    dragging = false
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2 && selectedSticker in state.stickers.indices && pinchStartDist > 0f) {
-                    val dist = hypot(
-                        (event.getX(0) - event.getX(1)).toDouble(),
-                        (event.getY(0) - event.getY(1)).toDouble()
-                    ).toFloat()
                     val st = state.stickers[selectedSticker]
-                    st.sizeFrac = (pinchStartSize * dist / pinchStartDist).coerceIn(0.03f, 0.7f)
+                    st.sizeFrac = (pinchStartSize * pinchDist(event) / pinchStartDist).coerceIn(0.03f, 0.7f)
                     invalidate()
-                } else if (dragSticker && selectedSticker in state.stickers.indices) {
+                } else if (dragging && selectedSticker in state.stickers.indices) {
                     val st = state.stickers[selectedSticker]
                     st.xFrac = (toOutX(event.x) / outW).coerceIn(0f, 1f)
                     st.yFrac = (toOutY(event.y) / outH).coerceIn(0f, 1f)
@@ -200,7 +266,64 @@ class EditorView(context: Context) : View(context) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                dragSticker = false
+                dragging = false
+                pinchStartDist = 0f
+                if (mutating) {
+                    mutating = false
+                    listener?.onMutateEnd()
+                }
+            }
+        }
+        return true
+    }
+
+    private fun handleLayer(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val ox = toOutX(event.x)
+                val oy = toOutY(event.y)
+                var hit = -1
+                for (i in state.layers.indices.reversed()) {
+                    val layer = state.layers[i]
+                    val half = Renderer.layerHalfSize(layer, layerBitmaps[layer.uri], outW, outH)
+                    val cx = layer.xFrac * outW
+                    val cy = layer.yFrac * outH
+                    if (ox >= cx - half[0] && ox <= cx + half[0] &&
+                        oy >= cy - half[1] && oy <= cy + half[1]
+                    ) {
+                        hit = i
+                        break
+                    }
+                }
+                if (hit >= 0) selectedLayer = hit
+                dragging = hit >= 0
+                if (dragging) {
+                    listener?.onMutateStart()
+                    mutating = true
+                }
+                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2 && selectedLayer in state.layers.indices) {
+                    pinchStartDist = pinchDist(event)
+                    pinchStartSize = state.layers[selectedLayer].widthFrac
+                    dragging = false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2 && selectedLayer in state.layers.indices && pinchStartDist > 0f) {
+                    val layer = state.layers[selectedLayer]
+                    layer.widthFrac = (pinchStartSize * pinchDist(event) / pinchStartDist).coerceIn(0.08f, 1.6f)
+                    invalidate()
+                } else if (dragging && selectedLayer in state.layers.indices) {
+                    val layer = state.layers[selectedLayer]
+                    layer.xFrac = (toOutX(event.x) / outW).coerceIn(0f, 1f)
+                    layer.yFrac = (toOutY(event.y) / outH).coerceIn(0f, 1f)
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = false
                 pinchStartDist = 0f
                 if (mutating) {
                     mutating = false
@@ -214,6 +337,11 @@ class EditorView(context: Context) : View(context) {
     fun selectSticker(index: Int) {
         selectedSticker = if (index in state.stickers.indices) index else -1
         listener?.onStickerSelectionChanged(selectedSticker)
+        invalidate()
+    }
+
+    fun selectLayer(index: Int) {
+        selectedLayer = if (index in state.layers.indices) index else -1
         invalidate()
     }
 }

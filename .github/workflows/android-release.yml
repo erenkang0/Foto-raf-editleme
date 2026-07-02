@@ -33,43 +33,48 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk KreatifStudio-v1.0.0.apk
+        run: cp app/build/outputs/apk/release/app-release.apk KreatifStudio-v1.1.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: KreatifStudio-APK
-          path: KreatifStudio-v1.0.0.apk
+          path: KreatifStudio-v1.1.0.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: "Kreatif Studio v1.0.0"
+          tag_name: v1.1.0
+          name: "Kreatif Studio v1.1.0"
           body: |
-            # 🎨 Kreatif Studio v1.0.0
+            # 🎨 Kreatif Studio v1.1.0
 
             Grafik tasarımcılar ve kreatif foto/video içerik üreticileri için
-            **161 hazır filtre** (hem fotoğraf hem video) ve 25+ profesyonel araç içeren
-            fotoğraf + video düzenleme uygulaması.
+            **261 filtre & efekt** (161 klasik + 100 artistik — hem fotoğraf hem video),
+            katmanlar, maskeleme ve daha fazlasını içeren düzenleme stüdyosu.
+
+            ## Yeni: v1.1.0
+            - 🎭 **100 artistik efekt** (foto + video): ikili ton (duotone), ters duotone,
+              renkli monokrom, kanal karıştırma, eşik, X-Ray/termal/gece görüşü, pop-art…
+              hepsinde **yoğunluk kaydırıcısıyla tam kontrol**
+            - 🧅 **Katmanlar**: görsel katman ekleme, sürükleme, iki parmakla boyutlandırma,
+              opaklık, öne/arkaya alma, gizleme, silme; metin/emoji/çizim katman listesi
+            - 🎭 **Maskeleme**: filtreyi fotoğrafın seçilen bölgesine uygula —
+              elle fırça, doğrusal degrade, radyal degrade, ters çevirme, geçiş yumuşaklığı
+            - 🖼 **Galeri ana sayfa**: düzenlediğiniz foto/videolar ana ekranda;
+              dokununca doğrudan editörde açılır
+            - ✨ **Açılış animasyonu** ve uygulama içi logo
 
             ## 📷 Fotoğraf Editörü
-            - 161 hazır filtre (Canlı, Sinema, Vintage, Neon, Mono, Sepya… 40 seri × 4 yoğunluk)
-            - Filtre yoğunluğu ayarı
-            - 13 renk ayarı: parlaklık, pozlama, kontrast, doygunluk, sıcaklık, ton, renk tonu, sepya, negatif, soluklaştırma, RGB kanalları
-            - Efektler: vinyet, film greni, bulanıklaştırma, netleştirme
-            - Kırpma (1:1, 4:5, 3:4, 16:9, 9:16), 90° döndürme, yatay/dikey çevirme, hassas açı
-            - Metin ekleme (renk + boyut), serbest çizim (fırça), 48 emoji çıkartma
-            - Sınırsız geri al / yinele, tam çözünürlükte galeriye kaydetme
+            - 261 filtre + yoğunluk, 13 renk ayarı, vinyet/gren/bulanıklık/netlik
+            - Maske, katmanlar, kırpma/döndürme/çevirme/hassas açı
+            - Metin, serbest çizim, 48 emoji, sınırsız geri al/yinele, tam çözünürlük kayıt
 
             ## 🎬 Video Editörü
-            - Aynı 161 filtre videoda gerçek zamanlı önizleme ile
-            - Renk ayarları (parlaklık, kontrast, doygunluk, renk tonu, sıcaklık…)
-            - Video kesme (başlangıç/bitiş), hız (0.25x – 4x)
-            - Döndürme, çevirme, en-boy oranı (1:1, 4:5, 16:9, 9:16)
-            - Ses kapatma; MP4 olarak galeriye dışa aktarma
+            - 261 filtre gerçek zamanlı önizlemeyle, renk ayarları
+            - Kesme, hız (0.25x–4x), döndürme, en-boy oranı, ses kapatma, MP4 dışa aktarma
 
             ## Kurulum
             APK'yı indirin ve Android cihazınıza kurun (Android 7.0+).
             Bilinmeyen kaynaklardan kuruluma izin vermeniz gerekebilir.
-          files: KreatifStudio-v1.0.0.apk
+          files: KreatifStudio-v1.1.0.apk

@@ -2,6 +2,7 @@ package com.kreatifstudio.editor.util
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.view.Gravity
 import android.view.ViewGroup
@@ -9,7 +10,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import com.kreatifstudio.editor.filters.ColorMatrixBuilder
 import com.kreatifstudio.editor.filters.FilterPreset
 
 /** Filtre şeridi: küçük önizleme + isim. Önizleme, tek küçük bitmap üzerine
@@ -66,7 +66,7 @@ class FilterAdapter(
         val preset = presets[position]
         holder.image.setImageBitmap(thumb)
         holder.image.colorFilter =
-            ColorMatrixColorFilter(ColorMatrixBuilder.single(preset.params))
+            ColorMatrixColorFilter(ColorMatrix(preset.matrixArray()))
         holder.label.text = preset.name
         holder.label.setTextColor(if (position == selected) Ui.ACCENT else Ui.TEXT_DIM)
         holder.image.background = Ui.rounded(

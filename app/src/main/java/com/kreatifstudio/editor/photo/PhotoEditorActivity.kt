@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -82,16 +83,22 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
     private var sliderPushUndoOnTouch = true
 
     private lateinit var filterAdapter: FilterAdapter
+    private lateinit var artisticAdapter: FilterAdapter
     private lateinit var adjustAdapter: ToolAdapter
     private lateinit var effectAdapter: ToolAdapter
     private var adjustTools: List<ToolDef> = emptyList()
     private var effectTools: List<ToolDef> = emptyList()
 
-    private var currentCategory = -1
-    private var panels: Array<View?> = arrayOfNulls(7)
-    private var textColor = Color.WHITE
+    private var maskParamRow: LinearLayout? = null
+    private var layerListRv: RecyclerView? = null
+    private var layerSelGroup = -1  // 0 görsel, 1 çıkartma, 2 çizimler
+    private var layerSelIndex = -1
 
-    private val categories = listOf("Filtreler", "Ayarla", "Efekt", "Kırp", "Metin", "Çiz", "Emoji")
+    private var currentCategory = -1
+    private val categories =
+        listOf("Filtreler", "Artistik", "Ayarla", "Efekt", "Maske", "Katman", "Kırp", "Metin", "Çiz", "Emoji")
+    private var panels: Array<View?> = arrayOfNulls(categories.size)
+    private var textColor = Color.WHITE
 
     private var pendingSave = false
     private val permissionLauncher =
@@ -102,6 +109,11 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             } else if (!granted) {
                 Toast.makeText(this, "Kaydetmek için depolama izni gerekli", Toast.LENGTH_LONG).show()
             }
+        }
+
+    private val layerPicker =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) addImageLayer(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -131,7 +143,6 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
 
-        // Üst araç çubuğu
         val toolbar = LinearLayout(c)
         toolbar.orientation = LinearLayout.HORIZONTAL
         toolbar.gravity = Gravity.CENTER_VERTICAL
@@ -178,14 +189,12 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             )
         )
 
-        // Düzenleme alanı
         editorView = EditorView(c)
         root.addView(
             editorView,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
 
-        // Kayan ayar çubuğu
         sliderRow = LinearLayout(c)
         sliderRow.orientation = LinearLayout.HORIZONTAL
         sliderRow.gravity = Gravity.CENTER_VERTICAL
@@ -230,15 +239,13 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             )
         )
 
-        // Panel içeriği
         panelContent = FrameLayout(c)
         panelContent.setBackgroundColor(Ui.PANEL)
         root.addView(
             panelContent,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 118f))
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 150f))
         )
 
-        // Kategori çubuğu
         val scroll = HorizontalScrollView(c)
         scroll.isHorizontalScrollBarEnabled = false
         scroll.setBackgroundColor(Ui.PANEL)
@@ -324,20 +331,26 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             )
         )
         editorView.mode = when (index) {
-            4, 6 -> EditorView.Mode.STICKER
-            5 -> EditorView.Mode.DRAW
+            4 -> EditorView.Mode.MASK
+            5 -> EditorView.Mode.LAYER
+            7, 9 -> EditorView.Mode.STICKER
+            8 -> EditorView.Mode.DRAW
             else -> EditorView.Mode.NONE
         }
-        if (index == 0) showIntensitySliderIfNeeded()
+        if (index == 0 || index == 1) showIntensitySliderIfNeeded()
+        if (index == 5) rebuildLayerList()
     }
 
     private fun buildPanel(index: Int): View = when (index) {
         0 -> buildFiltersPanel()
-        1 -> buildAdjustPanel()
-        2 -> buildEffectsPanel()
-        3 -> buildCropPanel()
-        4 -> buildTextPanel()
-        5 -> buildDrawPanel()
+        1 -> buildArtisticPanel()
+        2 -> buildAdjustPanel()
+        3 -> buildEffectsPanel()
+        4 -> buildMaskPanel()
+        5 -> buildLayerPanel()
+        6 -> buildCropPanel()
+        7 -> buildTextPanel()
+        8 -> buildDrawPanel()
         else -> buildEmojiPanel()
     }
 
@@ -349,25 +362,64 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
         return rv
     }
 
+    private fun buttonRow(): Pair<HorizontalScrollView, LinearLayout> {
+        val c: Context = this
+        val scroll = HorizontalScrollView(c)
+        scroll.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(c)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(Ui.dp(c, 6f), Ui.dp(c, 2f), Ui.dp(c, 6f), Ui.dp(c, 2f))
+        scroll.addView(row)
+        return scroll to row
+    }
+
+    // ------------------------------------------------------ Filtreler & Artistik
+
+    private fun applyPreset(listId: Int, index: Int) {
+        pushUndo()
+        state.presetListId = listId
+        state.presetIndex = index
+        val preset = if (listId == 0) FilterPack.presets[index] else FilterPack.artistic[index]
+        state.presetMatrix = preset.matrixArray()
+        state.presetIntensity = 1f
+        syncFilterAdapters()
+        editorView.invalidate()
+        showIntensitySliderIfNeeded()
+    }
+
+    private fun syncFilterAdapters() {
+        if (this::filterAdapter.isInitialized) {
+            filterAdapter.selected = if (state.presetListId == 0) state.presetIndex else -1
+            filterAdapter.notifyDataSetChanged()
+        }
+        if (this::artisticAdapter.isInitialized) {
+            artisticAdapter.selected = if (state.presetListId == 1) state.presetIndex else -1
+            artisticAdapter.notifyDataSetChanged()
+        }
+    }
+
     private fun buildFiltersPanel(): View {
         val rv = horizontalRecycler()
-        filterAdapter = FilterAdapter(FilterPack.presets) { pos ->
-            pushUndo()
-            state.presetIndex = pos
-            state.presetParams = FilterPack.presets[pos].params.deepCopy()
-            state.presetIntensity = 1f
-            editorView.invalidate()
-            showIntensitySliderIfNeeded()
-        }
+        filterAdapter = FilterAdapter(FilterPack.presets) { pos -> applyPreset(0, pos) }
         filterAdapter.thumb = previewBase?.let { makeThumb(it) }
-        filterAdapter.selected = state.presetIndex
+        filterAdapter.selected = if (state.presetListId == 0) state.presetIndex else -1
         rv.adapter = filterAdapter
         return rv
     }
 
+    private fun buildArtisticPanel(): View {
+        val rv = horizontalRecycler()
+        artisticAdapter = FilterAdapter(FilterPack.artistic) { pos -> applyPreset(1, pos) }
+        artisticAdapter.thumb = previewBase?.let { makeThumb(it) }
+        artisticAdapter.selected = if (state.presetListId == 1) state.presetIndex else -1
+        rv.adapter = artisticAdapter
+        return rv
+    }
+
     private fun showIntensitySliderIfNeeded() {
-        if (currentCategory != 0) return
-        if (state.presetIndex == 0) {
+        if (currentCategory != 0 && currentCategory != 1) return
+        if (state.isOriginalPreset()) {
             hideSlider()
             return
         }
@@ -375,6 +427,8 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             state.presetIntensity = v
         })
     }
+
+    // ------------------------------------------------------ Ayarla & Efekt
 
     private fun buildAdjustPanel(): View {
         adjustTools = listOf(
@@ -425,15 +479,342 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
         )
     }
 
+    // ------------------------------------------------------ Maske
+
+    private fun buildMaskPanel(): View {
+        val c: Context = this
+        val col = LinearLayout(c)
+        col.orientation = LinearLayout.VERTICAL
+
+        val (typeScroll, typeRow) = buttonRow()
+
+        fun typeButton(text: String, type: Int) {
+            val b = Ui.toolButton(c, text)
+            b.setOnClickListener {
+                pushUndo()
+                state.mask.type = type
+                editorView.invalidateMaskCache()
+                rebuildMaskParams()
+                editorView.invalidate()
+            }
+            typeRow.addView(b)
+        }
+        typeButton("Kapalı", MaskState.TYPE_NONE)
+        typeButton("🖌 Fırça", MaskState.TYPE_BRUSH)
+        typeButton("↔ Doğrusal", MaskState.TYPE_LINEAR)
+        typeButton("◎ Radyal", MaskState.TYPE_RADIAL)
+
+        val inv = Ui.toolButton(c, "⇄ Ters Çevir")
+        inv.setOnClickListener {
+            pushUndo()
+            state.mask.invert = !state.mask.invert
+            editorView.invalidate()
+        }
+        typeRow.addView(inv)
+        col.addView(typeScroll)
+
+        val (paramScroll, paramRow) = buttonRow()
+        maskParamRow = paramRow
+        col.addView(paramScroll)
+
+        val hint = TextView(c)
+        hint.text = "Maske; filtrenin fotoğrafın yalnızca seçtiğiniz bölgesine uygulanmasını sağlar."
+        hint.setTextColor(Ui.TEXT_DIM)
+        hint.textSize = 11f
+        hint.setPadding(Ui.dp(c, 10f), 0, Ui.dp(c, 10f), 0)
+        col.addView(hint)
+
+        rebuildMaskParams()
+        return col
+    }
+
+    private fun rebuildMaskParams() {
+        val row = maskParamRow ?: return
+        row.removeAllViews()
+        val c: Context = this
+        val mask = state.mask
+
+        fun paramButton(text: String, bind: () -> Unit) {
+            val b = Ui.toolButton(c, text)
+            b.setOnClickListener { bind() }
+            row.addView(b)
+        }
+
+        when (mask.type) {
+            MaskState.TYPE_BRUSH -> {
+                paramButton("Fırça Boyutu") {
+                    showSlider(
+                        "Fırça", 0.02f, 0.3f, editorView.maskBrushWidthFrac,
+                        pushUndoOnTouch = false,
+                        onChange = { v -> editorView.maskBrushWidthFrac = v }
+                    )
+                }
+                paramButton("↶ Son Vuruş") {
+                    if (mask.strokes.isNotEmpty()) {
+                        pushUndo()
+                        mask.strokes.removeAt(mask.strokes.size - 1)
+                        editorView.invalidateMaskCache()
+                    }
+                }
+                paramButton("🗑 Vuruşları Sil") {
+                    if (mask.strokes.isNotEmpty()) {
+                        pushUndo()
+                        mask.strokes.clear()
+                        editorView.invalidateMaskCache()
+                    }
+                }
+            }
+            MaskState.TYPE_LINEAR -> {
+                paramButton("Açı") {
+                    showSlider("Açı", -180f, 180f, mask.angle, onChange = { v -> mask.angle = v })
+                }
+                paramButton("Konum") {
+                    showSlider("Konum", 0f, 1f, mask.position, onChange = { v -> mask.position = v })
+                }
+                paramButton("Geçiş") {
+                    showSlider("Geçiş", 0.02f, 1f, mask.feather, onChange = { v -> mask.feather = v })
+                }
+            }
+            MaskState.TYPE_RADIAL -> {
+                paramButton("Merkez X") {
+                    showSlider("X", 0f, 1f, mask.cx, onChange = { v -> mask.cx = v })
+                }
+                paramButton("Merkez Y") {
+                    showSlider("Y", 0f, 1f, mask.cy, onChange = { v -> mask.cy = v })
+                }
+                paramButton("Boyut") {
+                    showSlider("Boyut", 0.05f, 1.2f, mask.radius, onChange = { v -> mask.radius = v })
+                }
+                paramButton("Geçiş") {
+                    showSlider("Geçiş", 0.02f, 0.95f, mask.feather, onChange = { v -> mask.feather = v })
+                }
+            }
+            else -> {
+                val info = TextView(c)
+                info.text = "Bir maske türü seçin: fırça ile elle çizin veya doğrusal/radyal degrade kullanın."
+                info.setTextColor(Ui.TEXT_DIM)
+                info.textSize = 12f
+                info.setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
+                row.addView(info)
+            }
+        }
+    }
+
+    // ------------------------------------------------------ Katmanlar
+
+    private fun buildLayerPanel(): View {
+        val c: Context = this
+        val col = LinearLayout(c)
+        col.orientation = LinearLayout.VERTICAL
+
+        val (btnScroll, btnRow) = buttonRow()
+
+        val add = Ui.toolButton(c, "➕ Görsel Katman")
+        add.setOnClickListener {
+            layerPicker.launch(
+                PickVisualMediaRequest.Builder()
+                    .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    .build()
+            )
+        }
+        btnRow.addView(add)
+
+        val toggle = Ui.toolButton(c, "👁 Göster/Gizle")
+        toggle.setOnClickListener {
+            when (layerSelGroup) {
+                0 -> if (layerSelIndex in state.layers.indices) {
+                    pushUndo()
+                    state.layers[layerSelIndex].visible = !state.layers[layerSelIndex].visible
+                }
+                1 -> if (layerSelIndex in state.stickers.indices) {
+                    pushUndo()
+                    state.stickers[layerSelIndex].visible = !state.stickers[layerSelIndex].visible
+                }
+                2 -> {
+                    pushUndo()
+                    state.drawingsVisible = !state.drawingsVisible
+                }
+                else -> {
+                    Toast.makeText(this, "Önce listeden bir katman seçin", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+            }
+            rebuildLayerList()
+            editorView.invalidate()
+        }
+        btnRow.addView(toggle)
+
+        val up = Ui.toolButton(c, "⬆ Öne Al")
+        up.setOnClickListener { reorderSelected(1) }
+        btnRow.addView(up)
+
+        val down = Ui.toolButton(c, "⬇ Geri Al")
+        down.setOnClickListener { reorderSelected(-1) }
+        btnRow.addView(down)
+
+        val opacity = Ui.toolButton(c, "🌫 Opaklık")
+        opacity.setOnClickListener {
+            if (layerSelGroup == 0 && layerSelIndex in state.layers.indices) {
+                val idx = layerSelIndex
+                showSlider("Opaklık", 0.05f, 1f, state.layers[idx].opacity, onChange = { v ->
+                    if (idx in state.layers.indices) state.layers[idx].opacity = v
+                })
+            } else {
+                Toast.makeText(this, "Opaklık görsel katmanlar için geçerlidir", Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnRow.addView(opacity)
+
+        val del = Ui.toolButton(c, "🗑 Sil")
+        del.setOnClickListener {
+            when (layerSelGroup) {
+                0 -> if (layerSelIndex in state.layers.indices) {
+                    pushUndo()
+                    state.layers.removeAt(layerSelIndex)
+                    editorView.selectLayer(-1)
+                }
+                1 -> if (layerSelIndex in state.stickers.indices) {
+                    pushUndo()
+                    state.stickers.removeAt(layerSelIndex)
+                }
+                2 -> if (state.strokes.isNotEmpty()) {
+                    pushUndo()
+                    state.strokes.clear()
+                }
+                else -> {
+                    Toast.makeText(this, "Önce listeden bir katman seçin", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+            }
+            layerSelGroup = -1
+            layerSelIndex = -1
+            rebuildLayerList()
+            editorView.invalidate()
+        }
+        btnRow.addView(del)
+        col.addView(btnScroll)
+
+        val rv = horizontalRecycler()
+        layerListRv = rv
+        col.addView(
+            rv,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        rebuildLayerList()
+        return col
+    }
+
+    private fun reorderSelected(direction: Int) {
+        when (layerSelGroup) {
+            0 -> {
+                val i = layerSelIndex
+                val j = i + direction
+                if (i in state.layers.indices && j in state.layers.indices) {
+                    pushUndo()
+                    val tmp = state.layers[i]
+                    state.layers[i] = state.layers[j]
+                    state.layers[j] = tmp
+                    layerSelIndex = j
+                    editorView.selectLayer(j)
+                }
+            }
+            1 -> {
+                val i = layerSelIndex
+                val j = i + direction
+                if (i in state.stickers.indices && j in state.stickers.indices) {
+                    pushUndo()
+                    val tmp = state.stickers[i]
+                    state.stickers[i] = state.stickers[j]
+                    state.stickers[j] = tmp
+                    layerSelIndex = j
+                }
+            }
+            else -> {
+                Toast.makeText(this, "Önce listeden bir katman seçin", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        rebuildLayerList()
+        editorView.invalidate()
+    }
+
+    private fun rebuildLayerList() {
+        val rv = layerListRv ?: return
+        val icons = ArrayList<String>()
+        val names = ArrayList<String>()
+        for (i in state.layers.indices) {
+            icons.add("🖼")
+            names.add("Görsel ${i + 1}" + if (state.layers[i].visible) "" else " ×")
+        }
+        for (i in state.stickers.indices) {
+            val st = state.stickers[i]
+            icons.add(if (st.isEmoji) st.text else "📝")
+            names.add(
+                (if (st.isEmoji) "Emoji" else st.text.take(8)) +
+                    if (st.visible) "" else " ×"
+            )
+        }
+        if (state.strokes.isNotEmpty()) {
+            icons.add("✏️")
+            names.add("Çizimler" + if (state.drawingsVisible) "" else " ×")
+        }
+        if (icons.isEmpty()) {
+            icons.add("➕")
+            names.add("Katman yok")
+        }
+        val adapter = ToolAdapter(icons, names) { pos ->
+            val layerCount = state.layers.size
+            val stickerCount = state.stickers.size
+            when {
+                pos < layerCount -> {
+                    layerSelGroup = 0
+                    layerSelIndex = pos
+                    editorView.selectLayer(pos)
+                }
+                pos < layerCount + stickerCount -> {
+                    layerSelGroup = 1
+                    layerSelIndex = pos - layerCount
+                    editorView.selectLayer(-1)
+                }
+                state.strokes.isNotEmpty() -> {
+                    layerSelGroup = 2
+                    layerSelIndex = 0
+                    editorView.selectLayer(-1)
+                }
+                else -> {
+                    layerSelGroup = -1
+                    layerSelIndex = -1
+                }
+            }
+        }
+        rv.adapter = adapter
+    }
+
+    private fun addImageLayer(uri: Uri) {
+        lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                BitmapProcessor.decode(contentResolver, uri, 1024)
+            }
+            if (bmp == null) {
+                Toast.makeText(this@PhotoEditorActivity, "Görsel açılamadı", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            pushUndo()
+            editorView.layerBitmaps[uri.toString()] = bmp
+            state.layers.add(LayerImage(uri.toString()))
+            layerSelGroup = 0
+            layerSelIndex = state.layers.size - 1
+            rebuildLayerList()
+            editorView.selectLayer(layerSelIndex)
+            editorView.invalidate()
+        }
+    }
+
+    // ------------------------------------------------------ Kırp / Metin / Çiz / Emoji
+
     private fun buildCropPanel(): View {
         val c: Context = this
-        val scroll = HorizontalScrollView(c)
-        scroll.isHorizontalScrollBarEnabled = false
-        val row = LinearLayout(c)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
-        scroll.addView(row)
+        val (scroll, row) = buttonRow()
 
         fun addButton(text: String, action: () -> Unit) {
             val b = Ui.toolButton(c, text)
@@ -649,9 +1030,14 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             }
             previewBase = bmp
             editorView.bitmap = bmp
+            val thumb = makeThumb(bmp)
             if (this@PhotoEditorActivity::filterAdapter.isInitialized) {
-                filterAdapter.thumb = makeThumb(bmp)
+                filterAdapter.thumb = thumb
                 filterAdapter.notifyDataSetChanged()
+            }
+            if (this@PhotoEditorActivity::artisticAdapter.isInitialized) {
+                artisticAdapter.thumb = thumb
+                artisticAdapter.notifyDataSetChanged()
             }
         }
     }
@@ -699,12 +1085,11 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
 
     private fun afterHistoryChange() {
         editorView.state = state
-        if (this::filterAdapter.isInitialized) {
-            filterAdapter.selected = state.presetIndex
-            filterAdapter.notifyDataSetChanged()
-        }
+        syncFilterAdapters()
         hideSlider()
-        if (currentCategory == 0) showIntensitySliderIfNeeded()
+        if (currentCategory == 0 || currentCategory == 1) showIntensitySliderIfNeeded()
+        if (currentCategory == 4) rebuildMaskParams()
+        if (currentCategory == 5) rebuildLayerList()
         reprocessPreview()
         updateUndoButtons()
     }
@@ -751,6 +1136,7 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
         dialog.show()
         val currentState = state.deepCopy()
         val previewMax = max(previewBase?.width ?: 1, previewBase?.height ?: 1)
+        val previewLayerBitmaps = HashMap(editorView.layerBitmaps)
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.Default) {
                 try {
@@ -766,9 +1152,25 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
                     if (currentState.sharpen > 0.01f) {
                         full = BitmapProcessor.sharpen(full, currentState.sharpen)
                     }
+                    // Katman görsellerini dışa aktarma için daha yüksek çözünürlükte çöz
+                    val layerMap = HashMap<String, Bitmap>()
+                    for (layer in currentState.layers) {
+                        val hi = BitmapProcessor.decode(contentResolver, Uri.parse(layer.uri), 2048)
+                        val bmp = hi ?: previewLayerBitmaps[layer.uri]
+                        if (bmp != null) layerMap[layer.uri] = bmp
+                    }
+                    val brushMask = if (
+                        currentState.mask.type == MaskState.TYPE_BRUSH &&
+                        currentState.mask.strokes.isNotEmpty()
+                    ) {
+                        Renderer.buildBrushMask(currentState.mask, full.width, full.height)
+                    } else null
                     val size = Renderer.outputSize(full.width, full.height, currentState)
                     val out = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888)
-                    Renderer.render(Canvas(out), full, currentState, size[0], size[1], noise)
+                    Renderer.render(
+                        Canvas(out), full, currentState, size[0], size[1],
+                        noise, layerMap, brushMask
+                    )
                     SaveUtils.saveBitmap(this@PhotoEditorActivity, out)
                 } catch (e: Exception) {
                     false

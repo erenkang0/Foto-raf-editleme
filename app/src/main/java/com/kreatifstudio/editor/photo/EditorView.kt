@@ -109,10 +109,10 @@ class EditorView(context: Context) : View(context) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (bitmap == null) return false
-        when (mode) {
-            Mode.DRAW -> return handleDraw(event)
-            Mode.STICKER -> return handleSticker(event)
-            Mode.NONE -> return false
+        return when (mode) {
+            Mode.DRAW -> handleDraw(event)
+            Mode.STICKER -> handleSticker(event)
+            Mode.NONE -> false
         }
     }
 

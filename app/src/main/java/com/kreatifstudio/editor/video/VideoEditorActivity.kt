@@ -543,7 +543,7 @@ class VideoEditorActivity : AppCompatActivity() {
             showSlider(
                 "Başlangıç", 0f, durationMs.toFloat(), trimStartMs.toFloat(),
                 onChange = { v ->
-                    trimStartMs = v.toLong().coerceAtMost(trimEndMs - 500)
+                    trimStartMs = v.toLong().coerceIn(0L, (trimEndMs - 500).coerceAtLeast(0L))
                     refreshInfo()
                 },
                 onCommit = { applyPreview(restart = true) }

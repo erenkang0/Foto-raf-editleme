@@ -498,7 +498,7 @@ class PhotoEditorActivity : AppCompatActivity(), EditorView.Listener {
             val idx = editorView.selectedSticker
             if (idx in state.stickers.indices) {
                 showSlider("Boyut", 0.03f, 0.5f, state.stickers[idx].sizeFrac, onChange = { v ->
-                    state.stickers[idx].sizeFrac = v
+                    if (idx in state.stickers.indices) state.stickers[idx].sizeFrac = v
                 })
             } else {
                 Toast.makeText(this, "Önce bir öğe seçin", Toast.LENGTH_SHORT).show()
